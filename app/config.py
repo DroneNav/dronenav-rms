@@ -50,3 +50,10 @@ if (
   or RMS_ALLOWED_ORIGIN != f"https://{origin.netloc}"
 ):
   raise RuntimeError("Invalid RMS allowed origin")
+
+RMS_MAX_CONCURRENT_SUBSCRIPTIONS = int(
+  required_env("RMS_MAX_CONCURRENT_SUBSCRIPTIONS")
+)
+
+if RMS_MAX_CONCURRENT_SUBSCRIPTIONS <= 0:
+  raise RuntimeError("Invalid RMS subscription capacity")
