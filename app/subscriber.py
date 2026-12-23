@@ -29,104 +29,145 @@ KEEPALIVE_INTERVAL = 5.0
 CONNECTION_TIMEOUT = 10.0
 
 
-def subscribe(
-  aviator_id: str | None,
-) -> Iterator[dict[str, Any] | None]:
-  """Yield retained and live RMS messages."""
+class Subscription:
 
-  if aviator_id is not None and (
-    not isinstance(aviator_id, str)
-    or not aviator_id.strip()
-  ):
-    raise ValueError("Invalid RMS subscription aviator_id")
+  def __init__(self, aviator_id: str | None):
 
-  deliveries = Queue(maxsize=PREFETCH_COUNT)
-  connection_closed = Event()
-  subscription_failed = Event()
+    if aviator_id is not None and (
+      not isinstance(aviator_id, str)
+      or not aviator_id.strip()
+    ):
+      raise ValueError("Invalid RMS subscription aviator_id")
 
-  arguments = {
-    "x-stream-offset": "first",
-  }
+    self.aviator_id = aviator_id
 
-  if aviator_id is not None:
-    arguments["x-stream-filter"] = aviator_id
+    self.deliveries = Queue(maxsize=PREFETCH_COUNT)
+    self.connection_closed = Event()
+    self.subscription_failed = Event()
 
-  def on_connection_closed(connection, reason):
-    connection_closed.set()
+    self.connection = None
+    self.channel = None
 
-  def on_message(channel, method, properties, body):
+    self.opened = False
+    self.closed = False
+
+  def _on_connection_closed(self, connection, reason):
+
+    self.connection_closed.set()
+
+  def _on_message(self, channel, method, properties, body):
+
     try:
-      deliveries.put_nowait((method.delivery_tag, body))
+      self.deliveries.put_nowait(
+        (method.delivery_tag, body)
+      )
 
     except Full:
-      subscription_failed.set()
+      self.subscription_failed.set()
 
-  credentials = pika.PlainCredentials(
-    RABBITMQ_USERNAME,
-    RABBITMQ_PASSWORD,
-  )
+  def open(self) -> None:
+    """Establish the RabbitMQ subscription."""
 
-  parameters = pika.ConnectionParameters(
-    host=RABBITMQ_HOST,
-    port=RABBITMQ_PORT,
-    virtual_host=RABBITMQ_VHOST,
-    credentials=credentials,
-    ssl_options=pika.SSLOptions(
-      ssl.create_default_context(),
-      RABBITMQ_HOST,
-    ),
-    heartbeat=60,
-    socket_timeout=5,
-    stack_timeout=10,
-    connection_attempts=1,
-  )
+    if self.opened or self.closed:
+      raise RuntimeError("RMS subscription cannot be reopened")
 
-  connection = pika.Connection(
-    parameters,
-    on_close_callback=on_connection_closed,
-    timeout=CONNECTION_TIMEOUT,
-  )
+    arguments = {
+      "x-stream-offset": "first",
+    }
 
-  try:
-    channel = connection.channel()
+    if self.aviator_id is not None:
+      arguments["x-stream-filter"] = self.aviator_id
 
-    channel.basic_qos(
-      prefetch_count=PREFETCH_COUNT,
+    credentials = pika.PlainCredentials(
+      RABBITMQ_USERNAME,
+      RABBITMQ_PASSWORD,
     )
 
-    channel.basic_consume(
-      queue=RMS_STREAM,
-      on_message_callback=on_message,
-      auto_ack=False,
-      arguments=arguments,
+    parameters = pika.ConnectionParameters(
+      host=RABBITMQ_HOST,
+      port=RABBITMQ_PORT,
+      virtual_host=RABBITMQ_VHOST,
+      credentials=credentials,
+      ssl_options=pika.SSLOptions(
+        ssl.create_default_context(),
+        RABBITMQ_HOST,
+      ),
+      heartbeat=60,
+      socket_timeout=5,
+      stack_timeout=10,
+      connection_attempts=1,
     )
 
-    logger.info(
-      "RMS subscription opened: aviator_id=%s",
-      aviator_id,
-    )
+    try:
+      self.connection = pika.Connection(
+        parameters,
+        on_close_callback=self._on_connection_closed,
+        timeout=CONNECTION_TIMEOUT,
+      )
 
-    while True:
-      if subscription_failed.is_set():
+      self.channel = self.connection.channel()
+
+      self.channel.basic_qos(
+        prefetch_count=PREFETCH_COUNT,
+      )
+
+      self.channel.basic_consume(
+        queue=RMS_STREAM,
+        on_message_callback=self._on_message,
+        auto_ack=False,
+        arguments=arguments,
+      )
+
+      self.opened = True
+
+      logger.info(
+        "RMS subscription opened: aviator_id=%s",
+        self.aviator_id,
+      )
+
+    except BaseException:
+      try:
+        self.close()
+
+      except Exception:
+        logger.exception(
+          "RMS subscription establishment cleanup failed"
+        )
+
+      raise
+
+  def messages(self) -> Iterator[dict[str, Any] | None]:
+    """Yield retained and live RMS messages."""
+
+    if not self.opened or self.closed:
+      raise RuntimeError("RMS subscription is not open")
+
+    while not self.closed:
+
+      if self.subscription_failed.is_set():
         raise RuntimeError("RMS delivery buffer exhausted")
 
-      if connection_closed.is_set() or not connection.is_open:
+      if (
+        self.connection_closed.is_set()
+        or not self.connection.is_open
+      ):
         raise ConnectionError("RMS connection closed")
 
-      if not channel.is_open:
+      if not self.channel.is_open:
         raise ConnectionError("RMS channel closed")
 
       try:
-        delivery_tag, body = deliveries.get(
+        delivery_tag, body = self.deliveries.get(
           timeout=KEEPALIVE_INTERVAL,
         )
 
       except Empty:
         if (
-          subscription_failed.is_set()
-          or connection_closed.is_set()
-          or not connection.is_open
-          or not channel.is_open
+          self.closed
+          or self.subscription_failed.is_set()
+          or self.connection_closed.is_set()
+          or not self.connection.is_open
+          or not self.channel.is_open
         ):
           continue
 
@@ -141,25 +182,52 @@ def subscribe(
 
       except (ValueError, UnicodeError):
         logger.warning("Invalid RMS message received")
-        channel.basic_ack(delivery_tag)
+        self.channel.basic_ack(delivery_tag)
         continue
 
-      channel.basic_ack(delivery_tag)
+      self.channel.basic_ack(delivery_tag)
 
       if (
-        aviator_id is not None
-        and message.get("aviator_id") != aviator_id
+        self.aviator_id is not None
+        and message.get("aviator_id") != self.aviator_id
       ):
         continue
 
       yield message
 
-  finally:
+  def close(self) -> None:
+    """Release RabbitMQ subscription resources."""
+
+    if self.closed:
+      return
+
+    self.closed = True
+
     try:
-      connection.close(timeout=CONNECTION_TIMEOUT)
+      if self.connection is not None:
+        self.connection.close(
+          timeout=CONNECTION_TIMEOUT,
+        )
 
     finally:
+      self.opened = False
+
       logger.info(
         "RMS subscription closed: aviator_id=%s",
-        aviator_id,
+        self.aviator_id,
       )
+
+
+def subscribe(
+  aviator_id: str | None,
+) -> Iterator[dict[str, Any] | None]:
+  """Provide the existing subscription generator interface."""
+
+  subscription = Subscription(aviator_id)
+
+  try:
+    subscription.open()
+    yield from subscription.messages()
+
+  finally:
+    subscription.close()
