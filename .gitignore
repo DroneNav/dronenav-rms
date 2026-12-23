@@ -1,0 +1,22 @@
+# Python runtime files
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Installation-specific configuration
+.env
+.env.*
+!.env.example
+/.htaccess
+/.user.ini
+
+# Passenger runtime files
+/tmp/
+
+# Logs
+*.log
+/logs/
+/startenv
