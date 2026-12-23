@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import ssl
+import time
 
 from collections.abc import Iterator
 from queue import Empty, Full, Queue
@@ -136,13 +137,23 @@ class Subscription:
 
       raise
 
-  def messages(self) -> Iterator[dict[str, Any] | None]:
+  def messages(
+    self,
+    deadline: float | None = None,
+  ) -> Iterator[dict[str, Any] | None]:
     """Yield retained and live RMS messages."""
 
     if not self.opened or self.closed:
       raise RuntimeError("RMS subscription is not open")
 
+    next_keepalive = time.monotonic() + KEEPALIVE_INTERVAL
+
     while not self.closed:
+
+      now = time.monotonic()
+
+      if deadline is not None and now >= deadline:
+        return
 
       if self.subscription_failed.is_set():
         raise RuntimeError("RMS delivery buffer exhausted")
@@ -156,22 +167,22 @@ class Subscription:
       if not self.channel.is_open:
         raise ConnectionError("RMS channel closed")
 
+      if now >= next_keepalive:
+        next_keepalive = now + KEEPALIVE_INTERVAL
+        yield None
+        continue
+
+      timeout = next_keepalive - now
+
+      if deadline is not None:
+        timeout = min(timeout, deadline - now)
+
       try:
         delivery_tag, body = self.deliveries.get(
-          timeout=KEEPALIVE_INTERVAL,
+          timeout=timeout,
         )
 
       except Empty:
-        if (
-          self.closed
-          or self.subscription_failed.is_set()
-          or self.connection_closed.is_set()
-          or not self.connection.is_open
-          or not self.channel.is_open
-        ):
-          continue
-
-        yield None
         continue
 
       try:
@@ -192,6 +203,13 @@ class Subscription:
         and message.get("aviator_id") != self.aviator_id
       ):
         continue
+
+      now = time.monotonic()
+
+      if deadline is not None and now >= deadline:
+        return
+
+      next_keepalive = now + KEEPALIVE_INTERVAL
 
       yield message
 
