@@ -73,7 +73,7 @@ class Subscription:
       raise RuntimeError("RMS subscription cannot be reopened")
 
     arguments = {
-      "x-stream-offset": "first",
+      "x-stream-offset": "8h",
     }
 
     if self.aviator_id is not None:

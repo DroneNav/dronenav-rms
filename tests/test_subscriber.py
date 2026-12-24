@@ -92,7 +92,7 @@ class SubscriptionTests(unittest.TestCase):
       on_message_callback=subscription._on_message,
       auto_ack=False,
       arguments={
-        "x-stream-offset": "first",
+        "x-stream-offset": "8h",
       },
     )
 
@@ -104,7 +104,7 @@ class SubscriptionTests(unittest.TestCase):
       on_message_callback=subscription._on_message,
       auto_ack=False,
       arguments={
-        "x-stream-offset": "first",
+        "x-stream-offset": "8h",
         "x-stream-filter": AVIATOR_A,
       },
     )
