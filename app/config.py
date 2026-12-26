@@ -34,6 +34,8 @@ RMS_MAX_SUBSCRIPTION_SECONDS = int(
   required_env("RMS_MAX_SUBSCRIPTION_SECONDS")
 )
 
+RMS_AVIATOR_INACTIVITY_SECONDS = 5 * 60
+
 if len(RMS_JWT_SECRET.encode("utf-8")) < 32:
   raise RuntimeError("RMS JWT secret must be at least 32 bytes")
 

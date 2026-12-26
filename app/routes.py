@@ -159,6 +159,9 @@ def stream():
           else:
             yield f"data: {json.dumps(message)}\n\n"
 
+        if subscription.inactivity_timeout:
+          yield "event: inactivity_timeout\ndata: {}\n\n"
+
       except Exception:
         logger.exception("RMS streaming failure")
 

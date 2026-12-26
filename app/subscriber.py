@@ -18,6 +18,7 @@ from app.config import (
   RABBITMQ_VHOST,
   RABBITMQ_USERNAME,
   RABBITMQ_PASSWORD,
+  RMS_AVIATOR_INACTIVITY_SECONDS,
 )
 
 
@@ -51,6 +52,7 @@ class Subscription:
 
     self.opened = False
     self.closed = False
+    self.inactivity_timeout = False
 
   def _on_connection_closed(self, connection, reason):
 
@@ -146,13 +148,29 @@ class Subscription:
     if not self.opened or self.closed:
       raise RuntimeError("RMS subscription is not open")
 
-    next_keepalive = time.monotonic() + KEEPALIVE_INTERVAL
+    now = time.monotonic()
+
+    inactivity_deadline = (
+      now + RMS_AVIATOR_INACTIVITY_SECONDS
+      if self.aviator_id is not None
+      else None
+    )
+
+    next_keepalive = now + KEEPALIVE_INTERVAL
 
     while not self.closed:
 
       now = time.monotonic()
 
       if deadline is not None and now >= deadline:
+        return
+
+      if inactivity_deadline is not None and now >= inactivity_deadline:
+        self.inactivity_timeout = True
+        logger.info(
+          "RMS Aviator subscription inactivity timeout: aviator_id=%s",
+          self.aviator_id,
+        )
         return
 
       if self.subscription_failed.is_set():
@@ -173,6 +191,9 @@ class Subscription:
         continue
 
       timeout = next_keepalive - now
+
+      if inactivity_deadline is not None:
+        timeout = min(timeout, inactivity_deadline - now)
 
       if deadline is not None:
         timeout = min(timeout, deadline - now)
@@ -209,9 +230,13 @@ class Subscription:
       if deadline is not None and now >= deadline:
         return
 
+      if inactivity_deadline is not None:
+        inactivity_deadline = now + RMS_AVIATOR_INACTIVITY_SECONDS
+
       next_keepalive = now + KEEPALIVE_INTERVAL
 
       yield message
+
 
   def close(self) -> None:
     """Release RabbitMQ subscription resources."""
